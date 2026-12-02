@@ -1712,6 +1712,20 @@ fn build_tree(nodes: &[AXNode]) -> (Vec<TreeNode>, Vec<usize>) {
     (tree_nodes, root_indices)
 }
 
+/// With AGENT_BROWSER_SNAPSHOT_NODE_IDS=1 every rendered line carries the DOM node it came
+/// from (` node=<backendNodeId>` after the attributes), and a generic element that only wraps
+/// text is rendered instead of being folded into its text. A caller holding its own CDP
+/// connection can then address any rendered node, not only the ones that were given a ref.
+fn node_ids_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        matches!(
+            std::env::var("AGENT_BROWSER_SNAPSHOT_NODE_IDS").as_deref(),
+            Ok("1")
+        )
+    })
+}
+
 fn render_tree(
     nodes: &[TreeNode],
     idx: usize,
@@ -1721,9 +1735,18 @@ fn render_tree(
 ) {
     let node = &nodes[idx];
 
+    let text_only_generic = node_ids_enabled()
+        && node.role == "generic"
+        && node.backend_node_id.is_some()
+        && !node.children.is_empty()
+        && node.children.iter().all(|&c| nodes[c].role == "StaticText");
+
     // Reduce unnecessary indentation and rendering
     if node.role.is_empty()
-        || (node.role == "generic" && !node.has_ref && node.children.len() <= 1)
+        || (node.role == "generic"
+            && !node.has_ref
+            && node.children.len() <= 1
+            && !text_only_generic)
         || (node.role == "StaticText" && normalize_snapshot_name(&node.name).trim().is_empty())
     {
         // Ignored node -- still render children
@@ -1815,6 +1838,12 @@ fn render_tree(
 
     if !attrs.is_empty() {
         line.push_str(&format!(" [{}]", attrs.join(", ")));
+    }
+
+    if node_ids_enabled() {
+        if let Some(id) = node.backend_node_id {
+            line.push_str(&format!(" node={}", id));
+        }
     }
 
     if let Some(ref hint) = node.hint {
